@@ -6,6 +6,9 @@
 """
 
 import os, json, re, base64, zipfile, shutil
+import socket
+import urllib.request
+import urllib.error
 import xml.etree.ElementTree as ET
 from io import BytesIO
 from pathlib import Path
@@ -643,9 +646,68 @@ def extract_text(filepath, original_filename):
 
 
 # ==================== 文本规范化 ====================
+_WPS_MARKER_RE = re.compile(r'WpsCustomData', re.IGNORECASE)
+_WPS_SIG_RE = re.compile(r'(?:^|\s)\d+\.\d{3,}\s+(?=[0-9A-Fa-f]{16,}\b)')
+_BASE64_HINT_RE = re.compile(r'(?<![A-Za-z0-9+/=])eyJ[A-Za-z0-9+/]{12,}={0,2}')
+_HEX_BLOB_RE = re.compile(r'(?<![0-9A-Fa-f])[0-9A-Fa-f]{32,}(?![0-9A-Fa-f])')
+
+
+def _is_noise_blob(tok):
+    """判断 token 是否像编码/哈希/云文档ID 等元数据垃圾（而不是正常题目文本）"""
+    core = tok.strip('.,;:()[]{}<>"\'')
+    if len(core) < 20 or len(core) > 600:
+        return False
+    if not re.fullmatch(r'[A-Za-z0-9+/=_-]+', core):
+        return False
+    if len(set(core.lower())) <= 3:
+        return False
+    digits = sum(ch.isdigit() for ch in core)
+    alpha = sum(ch.isalpha() for ch in core)
+    upper = sum(ch.isupper() for ch in core)
+    lower = sum(ch.islower() for ch in core)
+    if alpha < 8 or digits < 2:
+        return False
+    return (upper >= 3 or lower >= 3)
+
+
+def sanitize_extracted_text(text):
+    """清除 WPS / Word / PDF 提取时混入的元数据乱码（WpsCustomData、base64、哈希、版本号等）"""
+    if not text:
+        return text
+    text = str(text).replace('\r\n', '\n').replace('\r', '\n')
+    # 去除不可见控制字符（保留换行和制表符）
+    text = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', text)
+    out_lines = []
+    for line in text.split('\n'):
+        if _WPS_MARKER_RE.search(line):
+            # "WpsCustomData 期末复习题 选择题" → 保留有意义的标题部分
+            rest = _WPS_MARKER_RE.sub(' ', line)
+            rest = re.sub(r'\s+', ' ', rest).strip()
+            if rest:
+                out_lines.append(rest)
+            continue
+        if not line.strip():
+            out_lines.append('')
+            continue
+        if _WPS_SIG_RE.search(line) or _BASE64_HINT_RE.search(line) or _HEX_BLOB_RE.search(line) or any(_is_noise_blob(t) for t in line.split()):
+            # 元数据噪声行：丢弃整行；若同一行还残留中文（如标题），仅保留中文部分
+            tokens = [t for t in line.split() if not _is_noise_blob(t) and not re.fullmatch(r'\d+\.\d{3,}', t)]
+            rest = ' '.join(tokens).strip()
+            if len(re.findall(r'[\u4e00-\u9fff]', rest)) >= 2:
+                out_lines.append(rest)
+            continue
+        out_lines.append(line)
+    result = '\n'.join(out_lines)
+    # 去掉只包含版本号的孤立行
+    result = re.sub(r'(?m)^\s*\d+\.\d{3,}\s*$\n?', '', result)
+    result = re.sub(r'\n{3,}', '\n\n', result)
+    return result.strip('\n')
+
+
 def normalize_text(text):
     if not text:
         return text
+    text = sanitize_extracted_text(text)
     text = text.translate(str.maketrans(
         'ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺ'
         'ａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ'
@@ -667,16 +729,53 @@ def normalize_text(text):
 
 
 # ==================== 题目识别与解析 ====================
-_Q_SPLIT = re.compile(
-    r'(?:^|\n)\s*'
-    r'(?:'
-    r'\d+[\.、．\)）]\s*'
-    r'|[(（]\s*\d+\s*[)）]\s*'
-    r'|第\s*\d+\s*题\s*'
-    r'|第\s*[一二三四五六七八九十]+\s*题\s*'
-    r')',
-    re.MULTILINE
+_Q_NUM_PAT = (
+    r'(?:\d+(?:[\.．](?!\d)|[、\)）])'
+    r'|[(（]\s*\d+\s*[)）]'
+    r'|第\s*\d+\s*题'
+    r'|第\s*[一二三四五六七八九十]+\s*题)'
 )
+_Q_LINE_START_RE = re.compile(r'^[ \t]*(?:' + _Q_NUM_PAT + r')\s*')
+_Q_SPLIT = re.compile(r'(?:^|\n)[ \t]*(?:' + _Q_NUM_PAT + r')\s*')
+
+_HEADING_TYPE_WORDS = (
+    (r'多选|不定项', 'multi'),
+    (r'单选|选择', 'choice'),
+    (r'判断', 'tf'),
+    (r'填空', 'fill'),
+    (r'简答|问答|论述|计算|名词解释|综合|应用|证明|案例|编程|翻译|材料分析|分析题', 'essay'),
+)
+_SUBJECTIVE_WORDS_RE = re.compile(r'计算题|简答题|问答题|论述题|名词解释|综合题|应用题|证明题|案例分析|编程题|材料题|翻译题')
+_SUBJECTIVE_CUE_RE = re.compile(r'[？?]|请(?:简述|说明|计算|分析|论述|写出|求)|试(?:述|求|计算|证明|说明)|简述|论述|试求|计算|证明|求解|写出|画图|设计')
+
+
+def _detect_heading(line):
+    """识别大题/题型标题：返回 ('type', 题型, 标题) / ('group', 标题) / None"""
+    s = (line or '').strip()
+    if not s or len(s) > 48:
+        return None
+    if re.match(r'^[A-Ea-e][\.、．\)）]', s):
+        return None
+    if _Q_LINE_START_RE.match(s):
+        return None
+    core = re.sub(r'^[（(]?\s*(?:[一二三四五六七八九十]+|\d+)\s*[)）]?\s*[、\.．:：]?\s*', '', s).strip()
+    if not core:
+        return None
+    # 分组标题：题型一：凯撒密码 / 专题二 xxx / （一）xxx
+    if re.match(r'^(?:题型|类型|专题|模块|考点|知识点|第[一二三四五六七八九十\d]+类)\s*[一二三四五六七八九十\d]*\s*(?:[:：、\.．\s]|$)', s):
+        return ('group', core if core else s)
+    if re.match(r'^[（(]\s*[一二三四五六七八九十\d]+\s*[)）]\s*\S', s) and not re.search(r'[？?]', s):
+        if len(core) <= 24 and not _SUBJECTIVE_CUE_RE.search(core) and not re.search(r'[。；;]', core):
+            return ('group', core)
+    if len(core) <= 24 and not re.search(r'[？?。；;]', core):
+        for pat, qtype in _HEADING_TYPE_WORDS:
+            if re.search(pat, core):
+                return ('type', qtype, core)
+    if len(s) <= 24 and not re.search(r'[？?。；;]', s):
+        for pat, qtype in _HEADING_TYPE_WORDS:
+            if re.search(pat, s) and re.search(r'复习题|试题|练习题|习题|题库|测验|考试|作业|大题|题型|专项|章节', s):
+                return ('type', qtype, s)
+    return None
 
 _OPT_RE = re.compile(r'([A-E])[\.、．\)）]\s*')
 _OPT_PAREN_RE = re.compile(r'[（(]\s*([A-E])\s*[)）]\s*')
@@ -715,23 +814,81 @@ def detect_existing_questions(text):
         if opt_count >= ans_count:
             return True, q_count, 'choice'
         return True, q_count, 'mixed'
+    # 主观题文档（计算题/简答题/论述题等）：没有选项和答案，但有大题标题或主观题提示
+    if q_count >= 1 and _SUBJECTIVE_WORDS_RE.search(text):
+        return True, q_count, 'essay'
+    if q_count >= 2:
+        cues = len(_SUBJECTIVE_CUE_RE.findall(text))
+        if cues >= 2:
+            return True, q_count, 'essay'
     return False, 0, ''
 
 
 def parse_questions_from_text(text, question_type='choice'):
-    questions = []
-    parts = _Q_SPLIT.split(text)
-    if not parts or len(parts) < 2:
-        q = _parse_one_block(text.strip(), 1)
+    """按题号 / 大题标题逐行切分，支持客观题与主观题（计算题、简答题等）"""
+    if not text or not text.strip():
+        return []
+    lines = text.split('\n')
+    blocks = []  # [(hint_type, section_label, context_text, block_text)]
+    has_numbered = False
+
+    section_type = None
+    section_label = ''
+    group_label = ''
+    preamble_lines = []
+    block_lines = []
+    block_hint = None
+    block_section = ''
+    block_context = ''
+
+    def flush_block():
+        nonlocal block_lines
+        if block_lines:
+            body = '\n'.join(block_lines).strip()
+            if body:
+                blocks.append((block_hint, block_section, block_context, body))
+        block_lines = []
+
+    for line in lines:
+        stripped = line.strip()
+        m = _Q_LINE_START_RE.match(line)
+        if m and stripped:
+            flush_block()
+            has_numbered = True
+            block_hint = section_type
+            parts = [p for p in (section_label, group_label) if p]
+            block_section = ' / '.join(parts)
+            block_context = '\n'.join(preamble_lines).strip()[:1500]
+            block_lines = [line[m.end():]]
+            continue
+        h = _detect_heading(stripped) if stripped else None
+        if h:
+            flush_block()
+            if h[0] == 'type':
+                section_type = h[1]
+                section_label = h[2][:40]
+                group_label = ''
+            else:
+                group_label = h[1][:40]
+            preamble_lines = []
+            continue
+        if block_lines:
+            block_lines.append(line)
+        elif stripped:
+            preamble_lines.append(stripped)
+    flush_block()
+
+    if not has_numbered or not blocks:
+        q = _parse_one_block(text.strip(), 1, hint_type=section_type)
         return [q] if q else []
 
+    questions = []
     q_num = 0
-    for i in range(1, len(parts)):
-        block = parts[i].strip()
-        if not block or len(block) < 4:
+    for hint, sec, ctx, body in blocks:
+        if len(body.strip()) < 2:
             continue
         q_num += 1
-        q = _parse_one_block(block, q_num)
+        q = _parse_one_block(body, q_num, hint_type=hint, section=sec, context=ctx)
         if q:
             questions.append(q)
 
@@ -741,31 +898,49 @@ def parse_questions_from_text(text, question_type='choice'):
     return questions
 
 
-def _parse_one_block(block, q_id):
-    if len(block) < 4:
+def _looks_like_noise(stem):
+    """判断题干是否像机器码/乱码噪声（应丢弃，而不是当成题目）"""
+    s = (stem or '').strip()
+    if len(s) < 2:
+        return True
+    cjk = len(re.findall(r'[\u4e00-\u9fff]', s))
+    if cjk == 0:
+        ascii_letters = len(re.findall(r'[A-Za-z]', s))
+        tokens = [t for t in re.split(r'\s+', s) if t]
+        if ascii_letters < 3 and not re.search(r'[？?]', s):
+            return True
+        if len(tokens) == 1 and len(s) >= 16 and sum(ch.isdigit() for ch in s) >= 4:
+            return True
+    return False
+
+
+def _parse_one_block(block, q_id, hint_type=None, section='', context=''):
+    if len(block) < 2:
         return None
+    is_essay_hint = (hint_type == 'essay')
 
     answer = ''
     ans_pos = len(block)
 
-    inline_m = _STEM_INLINE_ANSWER_RE.search(block)
-    if inline_m:
-        raw = inline_m.group(1) or inline_m.group(2) or inline_m.group(3)
-        raw = (raw or '').strip()
-        text_before = block[:inline_m.start()]
-        if re.search(r'[A-E][\.、．\)）]', text_before[-200:] if len(text_before) > 200 else text_before):
-            answer = ''
-        else:
-            if raw in ('正确', '对'):
-                answer = '正确'
-            elif raw in ('错误', '错'):
-                answer = '错误'
+    if not is_essay_hint:
+        inline_m = _STEM_INLINE_ANSWER_RE.search(block)
+        if inline_m:
+            raw = inline_m.group(1) or inline_m.group(2) or inline_m.group(3)
+            raw = (raw or '').strip()
+            text_before = block[:inline_m.start()]
+            if re.search(r'[A-E][\.、．\)）]', text_before[-200:] if len(text_before) > 200 else text_before):
+                answer = ''
             else:
-                letters = sorted(set(re.findall(r'[A-Ea-e]', raw)))
-                answer = ''.join(letters).upper()
-            block = block[:inline_m.start()] + block[inline_m.end():]
+                if raw in ('正确', '对'):
+                    answer = '正确'
+                elif raw in ('错误', '错'):
+                    answer = '错误'
+                else:
+                    letters = sorted(set(re.findall(r'[A-Ea-e]', raw)))
+                    answer = ''.join(letters).upper()
+                block = block[:inline_m.start()] + block[inline_m.end():]
 
-    if not answer:
+    if not answer and not is_essay_hint:
         m_ans = _ANS_RE.search(block)
         if m_ans:
             raw = m_ans.group(1) or m_ans.group(3) or ''
@@ -779,7 +954,7 @@ def _parse_one_block(block, q_id):
             if answer:
                 ans_pos = m_ans.start()
 
-    if not answer:
+    if not answer and not is_essay_hint:
         m_tf = _ANS_TF_RE.search(block)
         if m_tf:
             tf = m_tf.group(1)
@@ -789,57 +964,122 @@ def _parse_one_block(block, q_id):
     options = []
     opt_start = len(block)
 
-    for m in _OPT_RE.finditer(block):
-        if m.start() >= ans_pos:
-            break
-        letter = m.group(1).upper()
-        opt_start = min(opt_start, m.start())
-        content_start = m.end()
-        next_m = _OPT_RE.search(block, content_start)
-        content_end = next_m.start() if (next_m and next_m.start() < ans_pos) else ans_pos
-        content = block[content_start:content_end].strip()
-        options.append((letter, content))
-
-    if not options:
-        for m in _OPT_PAREN_RE.finditer(block):
+    if not is_essay_hint:
+        for m in _OPT_RE.finditer(block):
             if m.start() >= ans_pos:
                 break
             letter = m.group(1).upper()
             opt_start = min(opt_start, m.start())
             content_start = m.end()
-            next_m = _OPT_PAREN_RE.search(block, content_start)
+            next_m = _OPT_RE.search(block, content_start)
             content_end = next_m.start() if (next_m and next_m.start() < ans_pos) else ans_pos
             content = block[content_start:content_end].strip()
             options.append((letter, content))
+
+        if not options:
+            for m in _OPT_PAREN_RE.finditer(block):
+                if m.start() >= ans_pos:
+                    break
+                letter = m.group(1).upper()
+                opt_start = min(opt_start, m.start())
+                content_start = m.end()
+                next_m = _OPT_PAREN_RE.search(block, content_start)
+                content_end = next_m.start() if (next_m and next_m.start() < ans_pos) else ans_pos
+                content = block[content_start:content_end].strip()
+                options.append((letter, content))
 
     if options:
         stem = block[:opt_start]
     else:
         stem = block[:ans_pos] if ans_pos < len(block) else block
 
-    stem = _clean_stem(stem)
+    subjective_like = is_essay_hint or (not options)
+    stem = _clean_stem(stem, essay=subjective_like)
 
-    if not stem or len(stem.strip()) < 1:
+    # 从主观题文本中拆出“参考答案：xxx”（如果文档附带）
+    ref_answer = ''
+    if subjective_like:
+        m_ref = re.search(r'(?m)^\s*(?:【\s*)?(?:参考|标准|正确)?答案\s*(?:】)?\s*[：:]\s*(.+?)\s*$', stem)
+        if not m_ref:
+            m_ref = re.search(r'(?:参考|标准|正确)?答案\s*[：:]\s*([^\n]+)$', stem)
+        if m_ref and not re.fullmatch(r'[A-Ea-e]+|正确|错误|对|错', m_ref.group(1).strip()):
+            ref_answer = m_ref.group(1).strip()
+            stem = stem[:m_ref.start()].strip()
+            stem = _clean_stem(stem, essay=True)
+
+    if _looks_like_noise(stem):
         return None
 
     qtype = _detect_type(block, answer, options)
 
+    if hint_type == 'essay':
+        answer = ref_answer
+        qtype = 'essay'
+    elif hint_type == 'multi' and options and len(options) >= 2:
+        qtype = 'multi'
+    elif hint_type == 'tf' and options and len(options) <= 2:
+        qtype = 'tf'
+    elif hint_type == 'fill' and not options:
+        qtype = 'fill'
+        if ref_answer:
+            answer = ref_answer
+    elif hint_type == 'choice' and options:
+        if qtype != 'multi':
+            qtype = 'choice'
+
+    if not options and qtype in ('choice', 'multi') and hint_type != 'essay':
+        # 没有选项的题目不是选择题：按主观题处理，避免伪造“选项A/B/C/D”
+        qtype = 'essay'
+
+    if qtype == 'essay' and ref_answer:
+        answer = ref_answer
+
     opt_list = [f'{letter}. {content}' for letter, content in options]
 
-    if not opt_list and qtype == 'tf':
-        opt_list = ['正确. 正确', '错误. 错误']
-    elif not opt_list and qtype in ('choice', 'multi'):
-        opt_list = ['A. 选项A', 'B. 选项B', 'C. 选项C', 'D. 选项D']
+    if qtype == 'essay':
+        stem = re.sub(r'[\s✓✔√]+$', '', stem.strip())
+        if not stem or len(stem) < 2:
+            return None
+        result = {
+            'id': q_id,
+            'type': 'essay',
+            'stem': stem.strip(),
+            'options': [],
+            'answer': answer or '',
+            'analysis': '',
+        }
+        if not answer:
+            result['needs_ai'] = True
+        if section:
+            result['section'] = section
+        if context:
+            result['context'] = context
+        return result
+
+    if qtype == 'fill':
+        opt_list = []
+
+    if qtype in ('choice', 'multi') and not opt_list:
+        # 兜底：依然是“没有选项的选择题”→ 按主观题处理
+        result = {
+            'id': q_id, 'type': 'essay', 'stem': stem.strip(), 'options': [],
+            'answer': '', 'analysis': '', 'needs_ai': True,
+        }
+        if section:
+            result['section'] = section
+        if context:
+            result['context'] = context
+        return result
 
     answer_guessed = False
-    if not answer:
+    if not answer and qtype in ('choice', 'multi', 'tf'):
         answer_guessed = True
         if qtype == 'tf':
             answer = '正确' if q_id % 2 == 0 else '错误'
         else:
             answer = options[0][0] if options else 'A'
 
-    analysis = _gen_analysis(qtype, stem, answer, opt_list)
+    analysis = _gen_analysis(qtype, stem, answer, opt_list) if qtype != 'fill' else ''
 
     result = {
         'id': q_id,
@@ -851,10 +1091,21 @@ def _parse_one_block(block, q_id):
     }
     if answer_guessed:
         result['answer_guessed'] = True
+    if qtype == 'fill' and not answer:
+        result['needs_ai'] = True
+    if section:
+        result['section'] = section
+    if context:
+        result['context'] = context
     return result
 
 
-def _clean_stem(stem):
+def _clean_stem(stem, essay=False):
+    if essay:
+        stem = re.sub(r'[\s✓✔√]+$', '', stem.strip())
+        stem = re.sub(r'[ \t]+', ' ', stem)
+        stem = re.sub(r'\n{3,}', '\n\n', stem).strip()
+        return stem.rstrip('.,，。、;；:：')
     stem = _ANS_RE.sub('', stem)
     stem = _ANS_TF_RE.sub('', stem)
     stem = _ANS_LETTER_RE.sub('', stem)
@@ -1084,6 +1335,7 @@ def generate_choice_local(text, count):
         tmpl = templates[i % len(templates)]
         questions.append({
             "id": len(questions) + 1,
+            "type": "choice",
             "stem": tmpl["stem"],
             "options": tmpl["options"],
             "answer": tmpl["answer"],
@@ -1148,8 +1400,11 @@ def generate_essay_local(text, count):
         tmpl = templates[i % len(templates)]
         questions.append({
             "id": len(questions) + 1,
+            "type": "essay",
             "stem": tmpl["stem"],
+            "options": [],
             "answer": tmpl["answer"],
+            "analysis": "参考要点：" + "；".join(tmpl["key_points"]),
             "key_points": tmpl["key_points"],
             "difficulty": tmpl["difficulty"]
         })
@@ -1171,7 +1426,9 @@ def generate_fill_local(text, count):
         blank_sent = sent.replace(kw, "___", 1) if kw in sent else sent[:40] + "___" + sent[40:80]
         questions.append({
             "id": len(questions) + 1,
+            "type": "fill",
             "stem": blank_sent[:150],
+            "options": [],
             "answer": kw,
             "analysis": f'根据原文语境，此处应填入"{kw}"。'
         })
@@ -1207,7 +1464,9 @@ def generate_tf_local(text, count):
 
         questions.append({
             "id": len(questions) + 1,
+            "type": "tf",
             "stem": stem,
+            "options": ["正确. 正确", "错误. 错误"],
             "answer": answer,
             "analysis": analysis
         })
@@ -1247,6 +1506,370 @@ def generate_questions_local(text, question_type, question_count=5):
         "questions": questions,
         "provider_used": "本地模式（无需API）",
     }
+
+
+# ==================== AI 联网解答（OpenAI 兼容接口） ====================
+AI_CONFIG_FILE = DATA_ROOT / 'ai_config.json'
+AI_PRESETS = {
+    'deepseek': {'name': 'DeepSeek', 'base_url': 'https://api.deepseek.com/v1', 'model': 'deepseek-chat'},
+    'qwen': {'name': '通义千问（阿里云百炼）', 'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'model': 'qwen-plus'},
+    'kimi': {'name': '月之暗面 Kimi', 'base_url': 'https://api.moonshot.cn/v1', 'model': 'moonshot-v1-8k'},
+    'zhipu': {'name': '智谱 GLM', 'base_url': 'https://open.bigmodel.cn/api/paas/v4', 'model': 'glm-4-flash'},
+    'openai': {'name': 'OpenAI', 'base_url': 'https://api.openai.com/v1', 'model': 'gpt-4o-mini'},
+    'custom': {'name': '自定义（OpenAI 兼容接口）', 'base_url': '', 'model': ''},
+}
+DEFAULT_AI_CONFIG = {
+    'provider': 'deepseek',
+    'base_url': AI_PRESETS['deepseek']['base_url'],
+    'model': AI_PRESETS['deepseek']['model'],
+    'api_key': '',
+}
+
+
+def _load_ai_config():
+    cfg = dict(DEFAULT_AI_CONFIG)
+    try:
+        if AI_CONFIG_FILE.exists():
+            saved = json.loads(AI_CONFIG_FILE.read_text(encoding='utf-8'))
+            if isinstance(saved, dict):
+                for k in ('provider', 'base_url', 'model', 'api_key'):
+                    v = saved.get(k)
+                    if isinstance(v, str):
+                        cfg[k] = v.strip()
+    except Exception:
+        pass
+    return cfg
+
+
+def _save_ai_config(cfg):
+    try:
+        DATA_ROOT.mkdir(parents=True, exist_ok=True)
+        AI_CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding='utf-8')
+        return True
+    except Exception:
+        return False
+
+
+def _mask_key(key):
+    key = key or ''
+    if not key:
+        return ''
+    if len(key) <= 8:
+        return '****'
+    return key[:3] + '****' + key[-4:]
+
+
+def _ai_public_config(cfg=None):
+    cfg = cfg or _load_ai_config()
+    key = cfg.get('api_key', '')
+    configured = bool(cfg.get('base_url') and cfg.get('model') and key)
+    return {
+        'configured': configured,
+        'provider': cfg.get('provider', 'custom'),
+        'base_url': cfg.get('base_url', ''),
+        'model': cfg.get('model', ''),
+        'has_key': bool(key),
+        'api_key_masked': _mask_key(key),
+        'presets': AI_PRESETS,
+    }
+
+
+def _ai_chat(messages, cfg, temperature=0.2, max_tokens=2500, timeout=120):
+    """调用 OpenAI 兼容的 /chat/completions 接口，返回 (content, error_message)"""
+    base = (cfg.get('base_url') or '').strip().rstrip('/')
+    key = (cfg.get('api_key') or '').strip()
+    model = (cfg.get('model') or '').strip()
+    if not base or not key or not model:
+        return None, 'AI 尚未配置，请先在「AI 设置」中填写接口地址、模型和 API Key'
+    url = base if base.endswith('/chat/completions') else base + '/chat/completions'
+    payload = {
+        'model': model,
+        'messages': messages,
+        'temperature': temperature,
+        'stream': False,
+        'max_tokens': max_tokens,
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
+        headers={
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + key,
+            'Accept': 'application/json',
+            'User-Agent': 'dakika-local/1.2',
+        },
+        method='POST',
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode('utf-8', errors='replace')
+        data = json.loads(raw)
+        choices = data.get('choices') or []
+        if not choices:
+            err = data.get('error') or {}
+            msg = err.get('message') if isinstance(err, dict) else str(err)
+            return None, f"AI 返回为空：{msg or raw[:200]}"
+        msg = choices[0].get('message') or {}
+        content = (msg.get('content') or '').strip()
+        if not content:
+            content = (msg.get('reasoning_content') or '').strip()
+        if not content:
+            return None, 'AI 返回了空内容'
+        return content, None
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read().decode('utf-8', errors='replace')
+            err_obj = json.loads(body).get('error') or {}
+            msg = err_obj.get('message') or body[:300]
+        except Exception:
+            msg = str(e)
+        hints = {
+            400: '请求被拒绝（请检查模型名与参数）',
+            401: 'API Key 无效或未授权',
+            403: '访问被拒绝（检查 Key 权限或账户余额）',
+            404: '接口地址或模型名不正确',
+            429: '请求过于频繁或账户额度不足',
+        }
+        hint = hints.get(e.code, '')
+        return None, f"AI 接口错误 HTTP {e.code}{('：' + hint) if hint else ''} — {msg}"
+    except urllib.error.URLError as e:
+        return None, f"无法连接 AI 服务（请检查网络、代理或接口地址）：{getattr(e, 'reason', e)}"
+    except (TimeoutError, socket.timeout):
+        return None, 'AI 请求超时，请稍后重试或更换更快的模型'
+    except Exception as e:
+        return None, f'AI 请求失败: {e}'
+
+
+def _parse_ai_json(content):
+    """从 AI 回复中稳健地提取 JSON（兼容 ```json 代码块与前后说明文字）"""
+    if not content:
+        return None
+    s = content.strip()
+    s = re.sub(r'^```[a-zA-Z]*\s*', '', s)
+    s = re.sub(r'\s*```$', '', s).strip()
+    try:
+        return json.loads(s)
+    except Exception:
+        pass
+    for open_ch, close_ch in (('[', ']'), ('{', '}')):
+        start, end = s.find(open_ch), s.rfind(close_ch)
+        if start != -1 and end > start:
+            try:
+                return json.loads(s[start:end + 1])
+            except Exception:
+                continue
+    return None
+
+
+_AI_SOLVE_SYSTEM = (
+    '你是一位严谨、专业的学科老师，擅长解答各类课程题目。请解答用户给出的题目，并严格遵守：\n'
+    '1. 选择题/多选题：answer 为正确选项字母（多选如 "AB"）；analysis 说明理由。\n'
+    '2. 判断题：answer 只能是 "正确" 或 "错误"。\n'
+    '3. 填空题：answer 为应填入的内容。\n'
+    '4. 计算题、简答题、证明题、论述题等主观题：answer 给出完整、分步的参考解答'
+    '（计算题必须写出关键公式、代入过程和最终结果）；analysis 给出解题思路、关键步骤与易错点。\n'
+    '5. 如果题目提供了 section（大题/题型标题）或 context（共享条件、背景材料、统一规则），必须一并参考。\n'
+    '6. 只输出一个 JSON 数组，不要输出 Markdown 代码块或任何额外说明。格式：\n'
+    '[{"id": "题目id", "answer": "答案", "analysis": "解析或步骤"}]\n'
+    'id 必须与输入题目的 id 完全一致。'
+)
+
+
+def _ai_solve_questions(questions, cfg):
+    """批量解答题目，返回 (results_dict, warnings_list)。主观题每 4 题一批，客观题每 15 题一批"""
+    results = {}
+    errors = []
+    essay_qs, objective_qs = [], []
+    for q in questions:
+        qtype = str(q.get('type') or 'essay').lower()
+        if qtype in ('essay', 'fill') or not (q.get('options') or []):
+            essay_qs.append(q)
+        else:
+            objective_qs.append(q)
+
+    chunks = []
+    for i in range(0, len(essay_qs), 4):
+        chunks.append((essay_qs[i:i + 4], 4000))
+    for i in range(0, len(objective_qs), 15):
+        chunks.append((objective_qs[i:i + 15], 2500))
+
+    for chunk, max_tokens in chunks:
+        items = []
+        for q in chunk:
+            item = {
+                'id': str(q.get('id')),
+                'type': q.get('type') or 'essay',
+                'stem': str(q.get('stem') or '')[:2000],
+            }
+            if q.get('options'):
+                item['options'] = [str(o)[:300] for o in q.get('options')[:8]]
+            if q.get('section'):
+                item['section'] = str(q.get('section'))[:150]
+            if q.get('context'):
+                item['context'] = str(q.get('context'))[:1500]
+            items.append(item)
+        user_msg = '请解答以下题目：\n' + json.dumps(items, ensure_ascii=False)
+        content, err = _ai_chat(
+            [{'role': 'system', 'content': _AI_SOLVE_SYSTEM}, {'role': 'user', 'content': user_msg}],
+            cfg, temperature=0.2, max_tokens=max_tokens, timeout=240,
+        )
+        if err:
+            errors.append(err)
+            continue
+        parsed = _parse_ai_json(content)
+        if isinstance(parsed, dict):
+            parsed = parsed.get('results') or parsed.get('questions') or parsed.get('data') or [parsed]
+        if not isinstance(parsed, list):
+            errors.append('AI 返回格式无法解析')
+            continue
+        for item in parsed:
+            if not isinstance(item, dict):
+                continue
+            qid = str(item.get('id', '')).strip()
+            ans = item.get('answer')
+            ana = item.get('analysis')
+            if ans is None:
+                ans = item.get('solution') or item.get('内容') or ''
+            if ana is None:
+                ana = item.get('explanation') or ''
+            if isinstance(ans, list):
+                ans = '\n'.join(str(x) for x in ans)
+            if isinstance(ana, list):
+                ana = '\n'.join(str(x) for x in ana)
+            if isinstance(ans, dict):
+                ans = json.dumps(ans, ensure_ascii=False)
+            if isinstance(ana, dict):
+                ana = json.dumps(ana, ensure_ascii=False)
+            ans = str(ans or '').strip()
+            ana = str(ana or '').strip()
+            if qid and (ans or ana):
+                results[qid] = {'answer': ans, 'analysis': ana}
+    return results, errors
+
+
+_AI_EXTRACT_SYSTEM = (
+    '你是题目识别助手。请从用户提供的文档文本中识别出所有题目（包括选择题、判断题、填空题、计算题、简答题、论述题、证明题等）。\n'
+    '要求：\n'
+    '1. 忽略乱码、页眉页脚、水印、WPS/Word 元数据、重复标题、章节说明等无关内容，不要把它们当成题目。\n'
+    '2. 保留题干完整内容；若某大题有共享条件/背景材料/统一规则（例如“统一规则：…”），请放入对应题目的 context 字段；'
+    '大题或题型标题（例如“二、计算题”“题型一：凯撒密码”）放入 section 字段。\n'
+    '3. 选择题：type 为 "choice"（多选为 "multi"），options 为选项数组并保留 "A. xxx" 形式；answer 为正确选项字母（文档中有答案才填，没有就留空）。\n'
+    '4. 判断题：type 为 "tf"，answer 为 "正确"/"错误" 或留空；填空题：type 为 "fill"；计算/简答/论述等主观题：type 为 "essay"，options 为空数组。\n'
+    '5. 如果文档本身已有答案或解析，请填入 answer / analysis；没有则留空字符串，不要编造。\n'
+    '6. 只输出 JSON 数组，不要输出 Markdown 代码块或任何额外文字。格式：\n'
+    '[{"type":"choice|multi|tf|fill|essay","stem":"题干","options":["A. ...","B. ..."],"answer":"","analysis":"","section":"","context":""}]'
+)
+
+
+def _normalize_ai_questions(items):
+    """把 AI 返回的题目对象规范化成程序内部的题目结构"""
+    questions = []
+    type_alias = {
+        '单选': 'choice', '单选题': 'choice', 'single': 'choice', 'single_choice': 'choice',
+        '多选': 'multi', '多选题': 'multi', 'multiple': 'multi', 'multiple_choice': 'multi',
+        '判断': 'tf', '判断题': 'tf', 'truefalse': 'tf', 'true_false': 'tf',
+        '填空': 'fill', '填空题': 'fill', 'blank': 'fill', 'blank_fill': 'fill',
+        '简答': 'essay', '简答题': 'essay', '问答': 'essay', '问答题': 'essay', '论述': 'essay',
+        '论述题': 'essay', '计算': 'essay', '计算题': 'essay', '主观题': 'essay', 'subject': 'essay',
+        'subjective': 'essay',
+    }
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        stem = str(it.get('stem') or it.get('question') or it.get('content') or '').strip()
+        if not stem:
+            continue
+        stem = normalize_text(stem).strip()
+        if not stem:
+            continue
+        t = str(it.get('type') or '').strip().lower()
+        t = type_alias.get(t, t)
+        if t not in ('choice', 'multi', 'tf', 'fill', 'essay'):
+            t = 'choice' if (it.get('options') or []) else 'essay'
+        raw_opts = it.get('options') or []
+        if isinstance(raw_opts, str):
+            raw_opts = [raw_opts]
+        if not isinstance(raw_opts, list):
+            raw_opts = []
+        opts = []
+        for oi, o in enumerate(raw_opts):
+            if isinstance(o, dict):
+                o = o.get('text') or o.get('content') or o.get('value') or ''
+            o = str(o or '').strip()
+            if not o:
+                continue
+            if not re.match(r'^[A-Ea-e][\.、．\)）]\s*', o):
+                o = f"{chr(65 + oi)}. {o}"
+            opts.append(o)
+        if t in ('choice', 'multi') and len(opts) < 2:
+            t = 'essay'
+            opts = []
+        if t in ('essay', 'fill'):
+            opts = []
+        answer = it.get('answer')
+        if isinstance(answer, (list, tuple)):
+            answer = ','.join(str(x) for x in answer)
+        answer = str(answer or '').strip()
+        analysis = it.get('analysis')
+        if isinstance(analysis, (list, tuple)):
+            analysis = '\n'.join(str(x) for x in analysis)
+        analysis = str(analysis or '').strip()
+        if t == 'tf':
+            if answer in ('正确', '对', '√', '✓', 'T', 'true', 'True', '是', 'A'):
+                answer = '正确'
+            elif answer in ('错误', '错', '×', '✗', 'F', 'false', 'False', '否', 'B'):
+                answer = '错误'
+            elif answer:
+                answer = ''
+            opts = ['正确. 正确', '错误. 错误']
+        if t in ('choice', 'multi') and answer:
+            letters = re.findall(r'[A-Ea-e]', answer) if len(answer) <= 12 else []
+            if letters and re.fullmatch(r'[A-Ea-e,，、\s/]+', answer):
+                answer = ''.join(sorted(set(ch.upper() for ch in letters)))
+                if t == 'choice' and len(answer) > 1:
+                    t = 'multi'
+        q = {
+            'id': len(questions) + 1,
+            'type': t,
+            'stem': stem,
+            'options': opts,
+            'answer': answer,
+            'analysis': analysis,
+        }
+        if t in ('essay', 'fill') and not answer:
+            q['needs_ai'] = True
+        sec = str(it.get('section') or '').strip()
+        ctx = str(it.get('context') or '').strip()
+        if sec:
+            q['section'] = sec
+        if ctx:
+            q['context'] = ctx
+        questions.append(q)
+    return questions
+
+
+def _ai_extract_questions(text, cfg):
+    """调用 AI 从文档全文中识别题目（含主观题），返回 (questions, error)"""
+    text = (text or '').strip()
+    if not text:
+        return None, '文档文本为空'
+    if len(text) > 18000:
+        text = text[:18000] + '\n...(文本过长，已截断)'
+    content, err = _ai_chat(
+        [{'role': 'system', 'content': _AI_EXTRACT_SYSTEM}, {'role': 'user', 'content': '文档文本如下：\n' + text}],
+        cfg, temperature=0.1, max_tokens=4096, timeout=240,
+    )
+    if err:
+        return None, err
+    parsed = _parse_ai_json(content)
+    if isinstance(parsed, dict):
+        parsed = parsed.get('questions') or parsed.get('data') or []
+    if not isinstance(parsed, list):
+        return None, 'AI 返回格式无法解析（未找到题目数组）'
+    questions = _normalize_ai_questions(parsed)
+    if not questions:
+        return None, 'AI 未能从文本中识别出题目'
+    return questions, None
 
 
 # ==================== 路由 ====================
@@ -1690,6 +2313,92 @@ def get_config():
         "has_pptx": HAS_PPTX,
         "allowed_types": list(ALLOWED_EXTENSIONS),
         "max_file_size_mb": MAX_FILE_SIZE // (1024 * 1024),
+    })
+
+
+# ==================== AI 路由 ====================
+@app.route('/api/ai/config', methods=['GET', 'POST'])
+def ai_config():
+    if request.method == 'GET':
+        return jsonify(_ai_public_config())
+    data = request.get_json(silent=True) or {}
+    cfg = _load_ai_config()
+    provider = str(data.get('provider') or cfg.get('provider') or 'custom').strip()
+    base_url = str(data.get('base_url') or '').strip()
+    model = str(data.get('model') or '').strip()
+    api_key = str(data.get('api_key') or '').strip()
+    if provider in AI_PRESETS and provider != 'custom':
+        if not base_url:
+            base_url = AI_PRESETS[provider]['base_url']
+        if not model:
+            model = AI_PRESETS[provider]['model']
+    if base_url and not re.match(r'^https?://', base_url):
+        return jsonify({'error': '接口地址需以 http:// 或 https:// 开头'}), 400
+    if api_key:
+        cfg['api_key'] = api_key
+    cfg['provider'] = provider
+    cfg['base_url'] = base_url
+    cfg['model'] = model
+    if not _save_ai_config(cfg):
+        return jsonify({'error': '保存 AI 配置失败（数据目录不可写）'}), 500
+    out = _ai_public_config(cfg)
+    out['success'] = True
+    return jsonify(out)
+
+
+@app.route('/api/ai/test', methods=['POST'])
+def ai_test():
+    cfg = _load_ai_config()
+    if not _ai_public_config(cfg)['configured']:
+        return jsonify({'error': '请先填写并保存接口地址、模型和 API Key'}), 400
+    content, err = _ai_chat(
+        [{'role': 'user', 'content': '请只回复"OK"两个字。'}],
+        cfg, temperature=0, max_tokens=16, timeout=45,
+    )
+    if err:
+        return jsonify({'error': err}), 502
+    return jsonify({'success': True, 'message': f'连接成功（模型 {cfg.get("model")}）：{content[:80]}'})
+
+
+@app.route('/api/ai/solve', methods=['POST'])
+def ai_solve():
+    cfg = _load_ai_config()
+    if not _ai_public_config(cfg)['configured']:
+        return jsonify({'error': '尚未配置 AI 接口，请先点击页面右上角「AI 设置」'}), 400
+    data = request.get_json(silent=True) or {}
+    questions = data.get('questions') or []
+    if not isinstance(questions, list) or not questions:
+        return jsonify({'error': '没有需要解答的题目'}), 400
+    if len(questions) > 30:
+        questions = questions[:30]
+    results, errors = _ai_solve_questions(questions, cfg)
+    if not results:
+        msg = errors[0] if errors else 'AI 未能解答任何题目'
+        return jsonify({'error': msg}), 502
+    return jsonify({
+        'success': True,
+        'results': results,
+        'model': cfg.get('model'),
+        'warnings': errors,
+    })
+
+
+@app.route('/api/ai/extract', methods=['POST'])
+def ai_extract():
+    cfg = _load_ai_config()
+    if not _ai_public_config(cfg)['configured']:
+        return jsonify({'error': '尚未配置 AI 接口，请先点击页面右上角「AI 设置」'}), 400
+    data = request.get_json(silent=True) or {}
+    text = str(data.get('text') or '')
+    questions, err = _ai_extract_questions(text, cfg)
+    if err:
+        code = 400 if '文本为空' in err else 502
+        return jsonify({'error': err}), code
+    return jsonify({
+        'success': True,
+        'questions': questions,
+        'total': len(questions),
+        'provider_used': f"AI（{cfg.get('model')}）",
     })
 
 

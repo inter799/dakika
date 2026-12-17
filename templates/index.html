@@ -171,6 +171,29 @@ body { font-family: -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','M
 .type-single { background:#DBEAFE; color:#1E40AF; }
 .type-multi { background:#FEF3C7; color:#92400E; }
 .type-tf { background:#FCE7F3; color:#9D174D; }
+.type-fill { background:#D1FAE5; color:#065F46; }
+.type-essay { background:#EDE9FE; color:#6B21A8; }
+
+/* Subjective questions & AI solution */
+.pre-wrap { white-space:pre-wrap; word-break:break-word; }
+.q-context { margin:-6px 0 14px; padding:10px 14px; background:#F8FAFC; border:1px solid var(--border); border-radius:10px; font-size:0.8rem; color:var(--text-secondary); }
+.q-context summary { cursor:pointer; font-weight:600; color:var(--text); }
+.q-context .pre-wrap { margin-top:8px; line-height:1.75; color:var(--text); }
+.essay-box { width:100%; min-height:110px; border:2px solid var(--border); border-radius:10px; padding:12px 14px; font-size:0.9rem; font-family:inherit; line-height:1.7; resize:vertical; color:var(--text); background:white; }
+.essay-box:focus { outline:none; border-color:var(--primary); }
+.essay-box:disabled { background:#F8FAFC; color:var(--text-secondary); }
+.fill-row { display:flex; gap:8px; align-items:center; }
+.fill-input { flex:1; padding:11px 14px; border:2px solid var(--border); border-radius:10px; font-size:0.95rem; font-family:inherit; }
+.fill-input:focus { outline:none; border-color:var(--primary); }
+.ai-solution { margin-top:14px; padding:14px 16px; border-radius:10px; border:1px solid #C4B5FD; background:#F5F3FF; font-size:0.86rem; line-height:1.8; }
+.ai-sol-title { font-weight:700; color:#6D28D9; margin-bottom:6px; font-size:0.85rem; }
+.ai-sol-answer { color:var(--text); }
+.ai-sol-analysis { margin-top:10px; padding-top:10px; border-top:1px dashed #C4B5FD; }
+.ai-sol-label { font-size:0.72rem; font-weight:700; color:#7C3AED; margin-bottom:3px; }
+.settings-grid label { display:block; font-size:0.74rem; font-weight:600; margin-bottom:4px; color:var(--text-secondary); }
+.settings-grid input, .settings-grid select { width:100%; padding:9px 11px; border:1px solid var(--border); border-radius:8px; font-size:0.82rem; }
+.ai-dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:#94A3B8; margin-right:4px; }
+.ai-dot.on { background:#4ADE80; box-shadow:0 0 6px #4ADE80; }
 
 @media (max-width:640px) {
     .header-inner { flex-direction:column; }
@@ -223,12 +246,56 @@ body { font-family: -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','M
 <div class="toast-container" id="toastContainer"></div>
 <div class="loading-overlay" id="loadingOverlay"><div class="spinner"></div><div id="loadingText">处理中...</div></div>
 
+<!-- AI Settings Modal -->
+<div class="search-modal-overlay" id="aiModal">
+    <div class="search-modal" style="max-width:560px">
+        <div class="search-modal-header">
+            <h3>🤖 AI 联网设置（OpenAI 兼容接口）</h3>
+            <button class="btn btn-sm btn-outline" onclick="closeAiSettings()">✕ 关闭</button>
+        </div>
+        <div class="search-modal-body">
+            <div style="font-size:0.76rem;color:var(--text-secondary);margin-bottom:14px;line-height:1.8">
+                配置后可调用你填写的 AI 服务来<strong>识别题目</strong>、解答<strong>计算题 / 简答题 / 论述题等主观题</strong>（需要能联网）。<br>
+                API Key 仅保存在本机 <code>data/ai_config.json</code>，不会上传到其他服务器；使用 AI 功能时题目内容会发送给你选择的服务商。
+            </div>
+            <div class="settings-grid" style="grid-template-columns:1fr">
+                <div>
+                    <label>服务商预设</label>
+                    <select id="aiProvider" onchange="applyAiPreset()"></select>
+                </div>
+                <div>
+                    <label>接口地址 Base URL</label>
+                    <input id="aiBaseUrl" placeholder="https://api.deepseek.com/v1" autocomplete="off">
+                </div>
+                <div>
+                    <label>模型名称 Model</label>
+                    <input id="aiModel" placeholder="deepseek-chat" autocomplete="off">
+                </div>
+                <div>
+                    <label>API Key</label>
+                    <input id="aiApiKey" type="password" placeholder="sk-..." autocomplete="off">
+                </div>
+            </div>
+            <div id="aiStatus" style="font-size:0.76rem;margin-top:12px;line-height:1.7"></div>
+        </div>
+        <div class="search-modal-footer">
+            <button class="btn btn-outline btn-sm" id="btnAiTest" onclick="testAiConnection()">🔌 测试连接</button>
+            <button class="btn btn-primary btn-sm" onclick="saveAiSettings(true)">💾 保存</button>
+        </div>
+    </div>
+</div>
+
 <!-- Header -->
 <div class="header">
     <div class="header-inner">
-        <div><h1>📝 智能答题卡</h1><div class="subtitle">上传文档 · 自动生成题库 · 逐题作答（纯本地，无需登录）</div></div>
-        <div class="controls-row" id="headerControls" style="display:none">
-            <span id="headerFileInfo" style="font-size:0.75rem;opacity:0.9"></span>
+        <div><h1>📝 智能答题卡</h1><div class="subtitle">上传文档 · 自动生成题库 · 逐题作答（纯本地，可接入 AI）</div></div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <button class="btn btn-sm" id="btnAiSettings" onclick="openAiSettings()" style="background:rgba(255,255,255,0.18);color:white;border:1px solid rgba(255,255,255,0.5)" title="配置 AI 接口以识别和解答主观题">
+                <span class="ai-dot" id="aiDot"></span>🤖 AI 设置
+            </button>
+            <div class="controls-row" id="headerControls" style="display:none">
+                <span id="headerFileInfo" style="font-size:0.75rem;opacity:0.9"></span>
+            </div>
         </div>
     </div>
 </div>
@@ -286,6 +353,7 @@ body { font-family: -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','M
                     <div style="display:flex;align-items:center;gap:10px">
                         <button class="btn btn-outline btn-sm" id="btnBackToDoc" style="display:none;color:var(--primary);border-color:var(--primary)" onclick="returnToDocument()" title="返回主文档答题">📄 返回主文档</button>
                         <button class="btn btn-success btn-sm" id="btnSaveAll" onclick="saveAllToBank()" title="将当前文档所有题目保存到题库">💾 一键存入题库</button>
+                        <button class="btn btn-sm" id="btnAiSolveAll" onclick="solveAllEssayWithAI()" title="用 AI 解答当前所有还没有答案的主观题（计算/简答/论述等）" style="background:#7C3AED;color:white">🤖 AI 解答主观题</button>
                         <div class="score-display">
                             ✅<span class="correct" id="scoreCorrect">0</span>
                             ❌<span class="wrong" id="scoreWrong">0</span>
@@ -306,6 +374,7 @@ body { font-family: -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','M
                     <div class="preview-list" id="previewList"></div>
                     <div class="preview-actions">
                         <button class="btn btn-primary" onclick="startExamFromPreview()">🚀 开始答题</button>
+                        <button class="btn btn-outline" onclick="aiExtractQuestions()" title="调用 AI 重新识别文档中的题目（含计算/简答等主观题，自动忽略乱码）">🤖 AI 重新识别题目</button>
                         <button class="btn btn-outline" onclick="hideQuestionPreview()">返回</button>
                     </div>
                 </div>
@@ -344,6 +413,13 @@ let currentSpaceId = '';      // 当前正在考试的空间ID
 let currentSpaceName = '';    // 空间名称（用于显示）
 let savedDocState = null;     // 保存的文档考试状态，用于返回
 
+// AI 联网功能状态
+let aiConfigured = false;     // AI 是否已配置可用
+let aiConfig = null;          // AI 公开配置（含服务商预设）
+let revealedSolutions = {};   // {realIdx: true} 主观题参考答案是否已展开
+let lastUploadedText = '';    // 最近上传文档的全文（供「AI 重新识别」使用）
+let lastUploadedFileName = '';
+
 // ==================== INIT ====================
 async function init() {
     // Set up drag and drop
@@ -357,6 +433,9 @@ async function init() {
 
     // 默认显示右侧答题卡主界面
     document.getElementById('examContainer').classList.add('show');
+
+    // 读取 AI 配置状态
+    loadAiConfig();
 }
 
 function handleFileSelect(event) { const f = event.target.files[0]; if(f) uploadFile(f); }
@@ -537,6 +616,18 @@ const localBank = {
     clearAll() {
         _writeBankStore({ spaces: {} });
         return { success: true, total: 0 };
+    },
+    // 按题干匹配并更新已保存题目的字段（用于把 AI 答案同步回题库空间）
+    patchQuestion(spaceId, stem, patch) {
+        const store = _readBankStore();
+        const s = store.spaces[spaceId];
+        if (!s || !Array.isArray(s.questions)) return false;
+        let changed = false;
+        s.questions.forEach(q => {
+            if (q.stem === stem) { Object.assign(q, patch); changed = true; }
+        });
+        if (changed) _writeBankStore(store);
+        return changed;
     }
 };
 
@@ -558,25 +649,44 @@ async function uploadFile(file) {
         document.getElementById('fileMeta').textContent = `文本: ${data.full_length} 字符 | 识别题目: ${data.parsed_questions?.count || 0} 道`;
         document.getElementById('fileInfo').classList.add('show');
         sourceFileName = data.filename;  // 记录文档名用于题库空间划分
+        lastUploadedText = data.full_text || '';
+        lastUploadedFileName = data.filename || file.name;
 
         if (data.parsed_questions && data.parsed_questions.questions?.length > 0) {
             await saveQuestionsToBank(data.parsed_questions.questions, true);  // 先自动入库
             showQuestionPreview(data.parsed_questions.questions, 'document');
-            showToast(`识别到 ${data.parsed_questions.count} 道题，已自动存入题库空间，请预览确认后开始答题`, 's');
+            const subjCount = data.parsed_questions.questions.filter(q => q.type === 'essay' || q.type === 'fill').length;
+            let msg = `识别到 ${data.parsed_questions.count} 道题，已自动存入题库空间`;
+            if (subjCount > 0) msg += `（含 ${subjCount} 道主观题，可点击「🤖 AI 解答主观题」）`;
+            msg += '，请预览确认后开始答题';
+            showToast(msg, 's');
         } else if (data.full_text) {
-            // No questions detected - try to generate
-            showToast('未检测到题目格式，尝试AI生成...', 'i');
-            const res2 = await fetch('/api/generate', {
-                method:'POST', headers:{'Content-Type':'application/json'},
-                body: JSON.stringify({ text: data.full_text, type: 'choice', count: 0, mode: 'local' })
-            });
-            const gData = await res2.json();
-            if (gData.questions?.length > 0) {
-                await saveQuestionsToBank(gData.questions, true);  // 先自动入库
-                showQuestionPreview(gData.questions, 'document');
-                showToast(`已生成 ${gData.questions.length} 道题，已自动存入题库空间，请预览确认后开始答题`, 's');
+            // 本地未识别到题目格式：已配置 AI 时先让 AI 识别（可识别主观题并忽略乱码）
+            let aiQs = null;
+            if (aiConfigured) {
+                showLoading('AI 正在识别题目...');
+                try { aiQs = await callAiExtract(data.full_text, data.filename); } catch(e) { aiQs = null; }
+            }
+            if (aiQs && aiQs.length > 0) {
+                await saveQuestionsToBank(aiQs, true);  // 先自动入库
+                showQuestionPreview(aiQs, 'document');
+                document.getElementById('fileMeta').textContent = `文本: ${data.full_length} 字符 | AI 识别题目: ${aiQs.length} 道`;
+                showToast(`AI 识别到 ${aiQs.length} 道题，已自动存入题库空间，请预览确认后开始答题`, 's');
             } else {
-                showToast('未能从文件中识别或生成题目，请检查文件内容', 'e');
+                // 回退：本地规则生成
+                showToast('未检测到题目格式，尝试本地生成...', 'i');
+                const res2 = await fetch('/api/generate', {
+                    method:'POST', headers:{'Content-Type':'application/json'},
+                    body: JSON.stringify({ text: data.full_text, type: 'choice', count: 0, mode: 'local' })
+                });
+                const gData = await res2.json();
+                if (gData.questions?.length > 0) {
+                    await saveQuestionsToBank(gData.questions, true);  // 先自动入库
+                    showQuestionPreview(gData.questions, 'document');
+                    showToast(`已生成 ${gData.questions.length} 道题，已自动存入题库空间，请预览确认后开始答题`, 's');
+                } else {
+                    showToast('未能从文件中识别或生成题目，请检查文件内容（可配置 AI 后点击「🤖 AI 重新识别题目」）', 'e');
+                }
             }
         }
     } catch(e) { showToast('上传失败: '+e.message, 'e'); }
@@ -625,11 +735,21 @@ function showQuestionPreview(questions, mode, spaceId, spaceName) {
         const bg = typeBgMap[q.type] || '#F1F5F9';
         const color = typeColorMap[q.type] || '#64748B';
         const guessedMark = q.answer_guessed ? '<span class="p-guessed">（答案由系统推测，建议核实）</span>' : '';
+        const isSubj = (q.type === 'essay' || q.type === 'fill');
+        let ansHtml;
+        if (q.answer) {
+            const shown = String(q.answer).length > 60 ? String(q.answer).slice(0, 60) + '…' : String(q.answer);
+            ansHtml = `<span class="p-answer">答案: ${escHtml(shown)}</span>`;
+        } else if (isSubj) {
+            ansHtml = '<span class="p-answer" style="color:#7C3AED">待 AI 解答</span>';
+        } else {
+            ansHtml = '<span class="p-answer">答案: ?</span>';
+        }
         listHtml += `<div class="preview-item">
             <span class="p-num">${i + 1}</span>
             <span class="type-badge" style="background:${bg};color:${color};flex-shrink:0;">${typeLabel}</span>
             <span class="p-stem">${escHtml(q.stem)}</span>
-            <span class="p-answer">答案: ${escHtml(q.answer || '?')}</span>
+            ${ansHtml}
             ${guessedMark}
         </div>`;
     });
@@ -664,7 +784,11 @@ function startExam(questions, mode, spaceId, spaceName) {
     currentSpaceName = spaceName || '';
 
     allQuestions = questions.map((q, i) => {
-        if (!q.type) q.type = q.options?.length ? 'choice' : 'tf';
+        if (!q.type) {
+            if (q.options?.length) q.type = 'choice';
+            else if (q.answer === '正确' || q.answer === '错误' || q.answer === '对' || q.answer === '错') q.type = 'tf';
+            else q.type = 'essay';
+        }
         if (q.answer?.length > 1 && q.type === 'choice') q.type = 'multi';
         q._origIdx = i;
         q.id = i + 1;
@@ -673,6 +797,7 @@ function startExam(questions, mode, spaceId, spaceName) {
 
     questionResults = {};
     userAnswers = {};
+    revealedSolutions = {};
     answeredCount = 0;
     isLocked = false;
 
@@ -777,7 +902,10 @@ function renderQuestion(q, realIdx, orderIdx, result) {
     if (result === true) main.classList.add('correct-flash');
     if (result === false) main.classList.add('wrong-flash');
 
-    const typeMap = { choice: ['单选题', 'type-single'], multi: ['多选题', 'type-multi'], tf: ['判断题', 'type-tf'] };
+    const typeMap = {
+        choice: ['单选题', 'type-single'], multi: ['多选题', 'type-multi'], tf: ['判断题', 'type-tf'],
+        fill: ['填空题', 'type-fill'], essay: ['主观题', 'type-essay']
+    };
     const [typeLabel, typeCls] = typeMap[q.type] || ['选择题', 'type-single'];
     const total = questionOrder.length;
     const displayNum = currentMode === 'sequential' ? (realIdx + 1) : (orderIdx + 1);
@@ -789,56 +917,62 @@ function renderQuestion(q, realIdx, orderIdx, result) {
     </div>`;
     html += `<div class="q-stem-display">${escHtml(q.stem)}</div>`;
 
-    // Options
-    html += '<div class="options-vertical">';
     const opts = q.options || [];
     const userAns = userAnswers[realIdx];
-    const correctAns = (q.answer || '').trim().toUpperCase();
+    const correctRaw = (q.answer || '').trim();
+    const correctAns = correctRaw.toUpperCase();
     const isMulti = q.type === 'multi';
-    const multiAnswers = isMulti ? correctAns.split('').filter(c => c >= 'A' && c <= 'E') : [];
+    const isSubjective = (q.type === 'essay' || q.type === 'fill');
 
-    opts.forEach((opt, oi) => {
-        const letter = String.fromCharCode(65 + oi);
-        let cls = 'opt-btn';
-        if (result !== undefined) cls += ' locked';
-        if (result === true && correctAns.includes(letter)) cls += ' correct-opt';
-        if (result === false) {
-            if (correctAns.includes(letter)) cls += ' correct-opt';
-            if (userAns?.includes(letter) && !correctAns.includes(letter)) cls += ' wrong-opt';
+    if (isSubjective) {
+        html += renderSubjectiveHtml(q, realIdx, result, userAns || '');
+    } else {
+        // 客观题选项
+        html += '<div class="options-vertical">';
+        opts.forEach((opt, oi) => {
+            const letter = String.fromCharCode(65 + oi);
+            let cls = 'opt-btn';
+            if (result !== undefined) cls += ' locked';
+            if (result === true && correctAns.includes(letter)) cls += ' correct-opt';
+            if (result === false) {
+                if (correctAns.includes(letter)) cls += ' correct-opt';
+                if (userAns?.includes(letter) && !correctAns.includes(letter)) cls += ' wrong-opt';
+            }
+            if (userAns?.includes(letter) && result === undefined) cls += ' selected';
+            html += `<div class="${cls}" onclick="selectAnswer(${realIdx},'${letter}')" id="opt-${realIdx}-${oi}">
+                <span class="opt-letter">${letter}</span><span>${escHtml(opt.replace(/^[A-E][\.、．\)）]\s*/, ''))}</span>
+            </div>`;
+        });
+        html += '</div>';
+
+        if (q.type === 'multi') {
+            html += '<div style="margin-top:8px;font-size:0.75rem;color:var(--warning)">💡 多选题：点击多个选项，然后点击"确认多选答案"提交</div>';
         }
-        if (userAns?.includes(letter) && result === undefined) cls += ' selected';
-        html += `<div class="${cls}" onclick="selectAnswer(${realIdx},'${letter}')" id="opt-${realIdx}-${oi}">
-            <span class="opt-letter">${letter}</span><span>${escHtml(opt.replace(/^[A-E][\.、．\)）]\s*/, ''))}</span>
-        </div>`;
-    });
-    html += '</div>';
-
-    // Multi-select hint
-    if (q.type === 'multi') {
-        html += '<div style="margin-top:8px;font-size:0.75rem;color:var(--warning)">💡 多选题：点击多个选项，然后点击"确认多选答案"提交</div>';
-    }
-    if (q.type === 'tf') {
-        html += '<div style="margin-top:8px;font-size:0.75rem;color:var(--text-secondary)">💡 判断题：选择"正确"或"错误"</div>';
+        if (q.type === 'tf') {
+            html += '<div style="margin-top:8px;font-size:0.75rem;color:var(--text-secondary)">💡 判断题：选择"正确"或"错误"</div>';
+        }
     }
 
-    // Feedback area
+    // 判题反馈
     if (result !== undefined) {
-        if (result) {
+        const userShow = userAns ? escHtml(userAns) : '未作答';
+        const analysisHtml = q.analysis ? `<div class="analysis">📖 ${escHtml(q.analysis)}</div>` : '';
+        if (result === true) {
             html += `<div class="feedback-area feedback-correct show">
-                <strong>✅ 回答正确！</strong> 答案: ${correctAns}
-                ${q.analysis ? `<div class="analysis">📖 ${escHtml(q.analysis)}</div>` : ''}
+                <strong>✅ 回答正确！</strong>${isSubjective ? '' : ' 答案: ' + correctAns}
+                ${analysisHtml}
             </div>`;
         } else {
+            const rightPart = isSubjective ? '' : ` &nbsp;|&nbsp; 正确答案: <span style="color:var(--success)">${correctAns}</span>`;
             html += `<div class="feedback-area feedback-wrong show">
-                <strong>❌ 回答错误</strong><br>
-                你的答案: <span style="color:var(--danger)">${userAns || '未作答'}</span> &nbsp;|&nbsp;
-                正确答案: <span style="color:var(--success)">${correctAns}</span>
-                ${q.analysis ? `<div class="analysis">📖 ${escHtml(q.analysis)}</div>` : ''}
+                <strong>❌ ${isSubjective ? '已标记为待复习' : '回答错误'}</strong><br>
+                你的答案: <span style="color:var(--danger)">${userShow}</span>${rightPart}
+                ${analysisHtml}
             </div>`;
         }
     }
 
-    // Action row
+    // 操作栏
     html += '<div class="action-row">';
     if (isMulti && result === undefined) {
         html += `<button class="btn btn-primary" onclick="confirmMultiAnswer(${realIdx})">✅ 确认多选答案</button>`;
@@ -854,6 +988,55 @@ function renderQuestion(q, realIdx, orderIdx, result) {
 
     // Auto-scroll to top of question
     main.scrollIntoView({ behavior:'smooth', block:'start' });
+}
+
+function renderSubjectiveHtml(q, realIdx, result, userAns) {
+    const hasAnswer = !!(q.answer && q.answer.trim());
+    const revealed = !!revealedSolutions[realIdx];
+    let html = '';
+
+    if (q.context) {
+        html += `<details class="q-context"><summary>📎 题目背景 / 共享条件（解题需要）</summary><div class="pre-wrap">${escHtml(q.context)}</div></details>`;
+    }
+
+    const useFillInput = (q.type === 'fill' && hasAnswer && result === undefined && !revealed);
+    if (useFillInput) {
+        html += `<div class="fill-row">
+            <input class="fill-input" id="fillInput-${realIdx}" value="${escHtml(userAns)}" placeholder="请输入你的答案..." oninput="setEssayDraft(${realIdx}, this.value)" onkeydown="if(event.key==='Enter')submitFill(${realIdx})">
+            <button class="btn btn-primary" onclick="submitFill(${realIdx})">提交答案</button>
+        </div>`;
+    } else {
+        html += `<div style="font-size:0.8rem;color:var(--text-secondary);margin-bottom:6px">✍️ 我的作答（可先写下思路，再对照参考答案自评）：</div>
+        <textarea class="essay-box" id="essayInput-${realIdx}" placeholder="在这里输入你的解答过程或答案..." oninput="setEssayDraft(${realIdx}, this.value)" ${result === true ? 'disabled' : ''}>${escHtml(userAns)}</textarea>`;
+    }
+
+    if (hasAnswer && revealed) {
+        const title = q.ai_generated ? '🤖 AI 参考答案' : '📖 参考答案';
+        const modelTag = (q.ai_generated && aiConfig && aiConfig.model)
+            ? `<span style="font-weight:400;font-size:0.7rem;color:#7C3AED"> · ${escHtml(aiConfig.model)}</span>` : '';
+        html += `<div class="ai-solution">
+            <div class="ai-sol-title">${title}${modelTag}</div>
+            <div class="ai-sol-answer pre-wrap">${escHtml(q.answer)}</div>
+            ${q.analysis ? `<div class="ai-sol-analysis"><div class="ai-sol-label">解析 / 关键步骤</div><div class="pre-wrap">${escHtml(q.analysis)}</div></div>` : ''}
+        </div>`;
+    }
+
+    if (result === undefined) {
+        html += '<div class="action-row" style="margin-top:12px">';
+        if (!hasAnswer) {
+            html += `<button class="btn btn-primary" onclick="aiSolveOne(${realIdx})">🤖 AI 解答本题</button>
+                <span style="font-size:0.72rem;color:var(--text-secondary)">调用 AI 生成参考答案与解题步骤</span>`;
+        } else if (!revealed) {
+            html += `<button class="btn btn-primary" onclick="revealSolution(${realIdx})">📖 查看参考答案</button>`;
+            if (aiConfigured) html += `<button class="btn btn-outline" onclick="aiSolveOne(${realIdx})">🤖 让 AI 重新解答</button>`;
+        } else {
+            html += `<span style="font-size:0.78rem;color:var(--text-secondary)">对照参考答案自评：</span>
+                <button class="btn btn-success btn-sm" onclick="gradeSubjective(${realIdx}, true)">✅ 我答对了</button>
+                <button class="btn btn-outline btn-sm" style="color:var(--danger);border-color:var(--danger)" onclick="gradeSubjective(${realIdx}, false)">❌ 没答对</button>`;
+        }
+        html += '</div>';
+    }
+    return html;
 }
 
 // ==================== ANSWER HANDLING ====================
@@ -1024,12 +1207,12 @@ function showEndScreen() {
                     <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
                         <span class="qnav-dot wrong-dot">${realIdx + 1}</span>
                         <strong>第 ${realIdx + 1} 题</strong>
-                        ${(() => { const m = {choice:['单选','type-single'],multi:['多选','type-multi'],tf:['判断','type-tf']}; const [l,c] = m[q.type]||['选择','type-single']; return '<span class=\"type-badge '+c+'\">'+l+'</span>'; })()}
+                        ${(() => { const m = {choice:['单选','type-single'],multi:['多选','type-multi'],tf:['判断','type-tf'],fill:['填空','type-fill'],essay:['主观','type-essay']}; const [l,c] = m[q.type]||['主观','type-essay']; return '<span class=\"type-badge '+c+'\">'+l+'</span>'; })()}
                     </div>
                     <div style="font-size:0.88rem;margin-bottom:8px">${escHtml(q.stem)}</div>
-                    <div style="display:flex;gap:12px;font-size:0.8rem">
-                        <span style="color:var(--danger)">❌ 你的答案: ${userAnswers[realIdx] || '未作答'}</span>
-                        <span style="color:var(--success)">✅ 正确答案: ${q.answer || '?'}</span>
+                    <div style="display:flex;gap:12px;font-size:0.8rem;flex-wrap:wrap">
+                        <span style="color:var(--danger)">❌ 你的答案: <span class="pre-wrap">${escHtml(userAnswers[realIdx] || '未作答')}</span></span>
+                        <span style="color:var(--success)">✅ 正确答案: <span class="pre-wrap">${escHtml(q.answer || '?')}</span></span>
                     </div>
                     ${q.analysis ? `<div style="margin-top:6px;font-size:0.78rem;color:var(--text-secondary)">📖 ${escHtml(q.analysis)}</div>` : ''}
                 </div>`;
@@ -1061,7 +1244,7 @@ function retryWrong() {
     });
     if (wrongIndices.length === 0) { showToast('没有需要重做的题目', 'i'); return; }
     // Reset results for wrong questions
-    wrongIndices.forEach(i => { delete questionResults[i]; delete userAnswers[i]; });
+    wrongIndices.forEach(i => { delete questionResults[i]; delete userAnswers[i]; delete revealedSolutions[i]; });
     answeredCount = Object.values(questionResults).filter(r => r === true).length;
     // Set order to wrong questions only
     questionOrder = wrongIndices;
@@ -1088,6 +1271,9 @@ function resetAll() {
     currentOrderIdx = -1;
     userAnswers = {};
     questionResults = {};
+    revealedSolutions = {};
+    lastUploadedText = '';
+    lastUploadedFileName = '';
     answeredCount = 0;
     isLocked = false;
     sourceFileName = '';
@@ -1315,6 +1501,275 @@ async function renameSpace(spaceId, currentName) {
     } catch(e) { showToast('重命名失败', 'e'); }
 }
 
+// ==================== 主观题辅助 ====================
+function setEssayDraft(realIdx, val) { userAnswers[realIdx] = val; }
+
+function revealSolution(realIdx) {
+    revealedSolutions[realIdx] = true;
+    renderQuestion(allQuestions[realIdx], realIdx, currentOrderIdx, questionResults[realIdx]);
+}
+
+function gradeSubjective(realIdx, isCorrect) {
+    if (questionResults[realIdx] !== undefined) return;
+    const q = allQuestions[realIdx];
+    questionResults[realIdx] = isCorrect;
+    if (isCorrect) {
+        answeredCount = Object.values(questionResults).filter(r => r === true).length;
+    } else if (examMode !== 'document') {
+        recordSpaceWrong(q, userAnswers[realIdx] || '');
+    }
+    if (q.answer) revealedSolutions[realIdx] = true;
+    renderQuestion(q, realIdx, currentOrderIdx, isCorrect);
+    updateScoreDisplay();
+    renderQNav();
+    updateProgress();
+    if (isCorrect) {
+        isLocked = true;
+        setTimeout(() => { isLocked = false; goToQuestion(currentOrderIdx + 1); }, 900);
+    }
+}
+
+function submitFill(realIdx) {
+    const q = allQuestions[realIdx];
+    const input = document.getElementById('fillInput-' + realIdx);
+    const val = (input ? input.value : (userAnswers[realIdx] || '')).trim();
+    if (!val) { showToast('请先输入答案', 'i'); return; }
+    userAnswers[realIdx] = val;
+    const norm = s => (s || '').toLowerCase().replace(/[\s,，。\.;；:：、"'“”‘’()（）]/g, '');
+    const ok = norm(val) === norm(q.answer);
+    gradeSubjective(realIdx, ok);
+}
+
+function patchBankQuestion(q) {
+    try {
+        const sid = currentSpaceId || (sourceFileName ? _stableSpaceId(sourceFileName) : '');
+        if (!sid) return;
+        localBank.patchQuestion(sid, q.stem, {
+            answer: q.answer || '', analysis: q.analysis || '', ai_generated: !!q.ai_generated
+        });
+    } catch(e) { /* 忽略 */ }
+}
+
+async function aiSolveOne(realIdx) {
+    if (!aiConfigured) { showToast('请先配置 AI 接口', 'i'); openAiSettings(); return; }
+    const q = allQuestions[realIdx];
+    if (q._aiLoading) return;
+    q._aiLoading = true;
+    showLoading(q.type === 'essay' ? 'AI 正在解答主观题，请稍候...' : 'AI 正在解答...');
+    try {
+        const res = await fetch('/api/ai/solve', {
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({ questions: [{
+                id: String(realIdx), type: q.type || 'essay', stem: q.stem,
+                options: q.options || [], context: q.context || '', section: q.section || ''
+            }] })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.error) {
+            showToast(data.error || 'AI 解答失败', 'e');
+        } else {
+            const r = data.results && data.results[String(realIdx)];
+            if (r && (r.answer || r.analysis)) {
+                q.answer = r.answer || '';
+                q.analysis = r.analysis || '';
+                q.ai_generated = true;
+                q.needs_ai = !q.answer;
+                revealedSolutions[realIdx] = true;
+                patchBankQuestion(q);
+                showToast('AI 已给出参考答案，请对照自评', 's');
+            } else {
+                showToast('AI 未能返回有效答案，请重试', 'e');
+            }
+        }
+    } catch(e) { showToast('AI 请求失败: ' + e.message, 'e'); }
+    q._aiLoading = false;
+    hideLoading();
+    if (questionOrder[currentOrderIdx] === realIdx) {
+        renderQuestion(q, realIdx, currentOrderIdx, questionResults[realIdx]);
+    }
+}
+
+async function solveAllEssayWithAI() {
+    if (!aiConfigured) { showToast('请先配置 AI 接口', 'i'); openAiSettings(); return; }
+    const targets = [];
+    allQuestions.forEach((q, idx) => {
+        if ((q.type === 'essay' || q.type === 'fill') && !(q.answer && q.answer.trim())) targets.push(idx);
+    });
+    if (!targets.length) { showToast('没有待 AI 解答的主观题（均已包含参考答案）', 'i'); return; }
+    showLoading(`AI 正在解答 ${targets.length} 道主观题，请稍候...`);
+    try {
+        const payload = targets.map(idx => ({
+            id: String(idx), type: 'essay', stem: allQuestions[idx].stem,
+            options: [], context: allQuestions[idx].context || '', section: allQuestions[idx].section || ''
+        }));
+        const res = await fetch('/api/ai/solve', {
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({ questions: payload })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.error) {
+            showToast(data.error || 'AI 解答失败', 'e');
+        } else {
+            let ok = 0;
+            targets.forEach(idx => {
+                const r = data.results && data.results[String(idx)];
+                if (r && (r.answer || r.analysis)) {
+                    const q = allQuestions[idx];
+                    q.answer = r.answer || '';
+                    q.analysis = r.analysis || '';
+                    q.ai_generated = true;
+                    q.needs_ai = !q.answer;
+                    patchBankQuestion(q);
+                    ok++;
+                }
+            });
+            showToast(ok ? `AI 已解答 ${ok}/${targets.length} 道主观题，进入题目可查看答案并自评` : 'AI 未能解答这些题目', ok ? 's' : 'e');
+        }
+    } catch(e) { showToast('AI 请求失败: ' + e.message, 'e'); }
+    hideLoading();
+    if (currentOrderIdx >= 0 && currentOrderIdx < questionOrder.length) {
+        const realIdx = questionOrder[currentOrderIdx];
+        renderQuestion(allQuestions[realIdx], realIdx, currentOrderIdx, questionResults[realIdx]);
+    }
+}
+
+// ==================== AI 设置与 AI 识别 ====================
+async function callAiExtract(text, filename) {
+    const res = await fetch('/api/ai/extract', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ text: text, filename: filename || '' })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) throw new Error(data.error || 'AI 识别失败');
+    return data.questions || [];
+}
+
+async function aiExtractQuestions() {
+    if (!lastUploadedText) { showToast('没有可用的文档文本，请重新上传文件', 'e'); return; }
+    if (!aiConfigured) { showToast('请先配置 AI 接口', 'i'); openAiSettings(); return; }
+    showLoading('AI 正在重新识别题目（含主观题），请稍候...');
+    try {
+        const qs = await callAiExtract(lastUploadedText, lastUploadedFileName);
+        if (qs.length > 0) {
+            showQuestionPreview(qs, previewMode || 'document', previewSpaceId, previewSpaceName);
+            document.getElementById('fileMeta').textContent = `文本: ${lastUploadedText.length} 字符 | AI 识别题目: ${qs.length} 道`;
+            const subjCount = qs.filter(q => q.type === 'essay' || q.type === 'fill').length;
+            showToast(`AI 识别出 ${qs.length} 道题${subjCount ? `（含 ${subjCount} 道主观题）` : ''}，预览确认后开始答题`, 's');
+        } else {
+            showToast('AI 未能从文档中识别出题目', 'e');
+        }
+    } catch(e) { showToast('AI 识别失败: ' + e.message, 'e'); }
+    hideLoading();
+}
+
+async function loadAiConfig() {
+    try {
+        const res = await fetch('/api/ai/config');
+        const data = await res.json();
+        aiConfig = data;
+        aiConfigured = !!data.configured;
+        const btn = document.getElementById('btnAiSettings');
+        if (btn) btn.innerHTML = `<span class="ai-dot${aiConfigured ? ' on' : ''}" id="aiDot"></span>🤖 ${aiConfigured ? 'AI 已连接' : 'AI 设置'}`;
+    } catch(e) { /* ignore */ }
+}
+
+function openAiSettings() {
+    fetch('/api/ai/config').then(r => r.json()).then(d => {
+        aiConfig = d;
+        aiConfigured = !!d.configured;
+        const presets = d.presets || {};
+        const sel = document.getElementById('aiProvider');
+        sel.innerHTML = Object.entries(presets).map(([k, v]) => `<option value="${escHtml(k)}">${escHtml(v.name || k)}</option>`).join('');
+        sel.value = (d.provider && presets[d.provider]) ? d.provider : 'custom';
+        document.getElementById('aiBaseUrl').value = d.base_url || '';
+        document.getElementById('aiModel').value = d.model || '';
+        const keyEl = document.getElementById('aiApiKey');
+        keyEl.value = '';
+        keyEl.placeholder = d.has_key ? `已保存（${d.api_key_masked}），留空则保持不变` : 'sk-...';
+        const st = document.getElementById('aiStatus');
+        st.innerHTML = d.configured
+            ? '<span style="color:var(--success)">✅ 已配置：' + escHtml(d.model) + '，可使用 AI 识别与解答</span>'
+            : '<span style="color:var(--warning)">⚠️ 尚未配置 API Key，AI 功能不可用</span>';
+        document.getElementById('aiModal').classList.add('show');
+    }).catch(() => showToast('读取 AI 配置失败', 'e'));
+}
+
+function closeAiSettings() {
+    document.getElementById('aiModal').classList.remove('show');
+}
+
+function applyAiPreset() {
+    const key = document.getElementById('aiProvider').value;
+    const presets = (aiConfig && aiConfig.presets) || {};
+    const p = presets[key];
+    if (!p) return;
+    if (p.base_url) document.getElementById('aiBaseUrl').value = p.base_url;
+    if (p.model) document.getElementById('aiModel').value = p.model;
+}
+
+function aiRefreshHeader() {
+    const btn = document.getElementById('btnAiSettings');
+    if (btn) btn.innerHTML = `<span class="ai-dot${aiConfigured ? ' on' : ''}" id="aiDot"></span>🤖 ${aiConfigured ? 'AI 已连接' : 'AI 设置'}`;
+}
+
+async function saveAiSettings(closeOnSuccess) {
+    const provider = document.getElementById('aiProvider').value;
+    const base_url = document.getElementById('aiBaseUrl').value.trim();
+    const model = document.getElementById('aiModel').value.trim();
+    const api_key = document.getElementById('aiApiKey').value.trim();
+    const st = document.getElementById('aiStatus');
+    if (!base_url || !model) { st.innerHTML = '<span style="color:var(--danger)">请填写接口地址和模型名称</span>'; return false; }
+    try {
+        const res = await fetch('/api/ai/config', {
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({ provider, base_url, model, api_key })
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || d.error) { st.innerHTML = `<span style="color:var(--danger)">${escHtml(d.error || '保存失败')}</span>`; return false; }
+        aiConfig = d;
+        aiConfigured = !!d.configured;
+        aiRefreshHeader();
+        const keyEl = document.getElementById('aiApiKey');
+        if (keyEl) {
+            keyEl.value = '';
+            keyEl.placeholder = d.has_key ? `已保存（${d.api_key_masked}），留空则保持不变` : 'sk-...';
+        }
+        st.innerHTML = aiConfigured
+            ? '<span style="color:var(--success)">✅ 已保存并启用：' + escHtml(d.model) + '</span>'
+            : '<span style="color:var(--warning)">已保存配置，但还没有填写 API Key</span>';
+        if (closeOnSuccess) {
+            if (aiConfigured) { showToast('AI 配置已保存', 's'); closeAiSettings(); }
+            return aiConfigured;
+        }
+        return aiConfigured;
+    } catch(e) {
+        st.innerHTML = `<span style="color:var(--danger)">保存失败: ${escHtml(e.message)}</span>`;
+        return false;
+    }
+}
+
+async function testAiConnection() {
+    const st = document.getElementById('aiStatus');
+    const btn = document.getElementById('btnAiTest');
+    st.innerHTML = '<span style="color:var(--text-secondary)">正在保存并测试连接...</span>';
+    btn.disabled = true;
+    try {
+        const ok = await saveAiSettings(false);
+        if (!ok) { btn.disabled = false; return; }
+        const res = await fetch('/api/ai/test', { method:'POST' });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || d.error) {
+            st.innerHTML = `<span style="color:var(--danger)">❌ ${escHtml(d.error || '连接失败')}</span>`;
+        } else {
+            st.innerHTML = `<span style="color:var(--success)">✅ ${escHtml(d.message || '连接成功')}</span>`;
+            showToast('AI 连接测试成功', 's');
+        }
+    } catch(e) {
+        st.innerHTML = `<span style="color:var(--danger)">测试失败: ${escHtml(e.message)}</span>`;
+    }
+    btn.disabled = false;
+}
+
 // ==================== UI UTILS ====================
 function showLoading(t) { document.getElementById('loadingText').textContent = t; document.getElementById('loadingOverlay').classList.add('show'); }
 function hideLoading() { document.getElementById('loadingOverlay').classList.remove('show'); }
@@ -1364,8 +1819,9 @@ function renderBankSpaces(spaces) {
     let html = '';
     spaces.forEach(s => {
         const types = (s.question_types || []).map(t => {
-            const m = {choice:'单选', multi:'多选', tf:'判断', fill:'填空', essay:'问答'};
-            return `<span class="type-badge type-single">${m[t] || t}</span>`;
+            const m = {choice:'单选', multi:'多选', tf:'判断', fill:'填空', essay:'主观'};
+            const cls = {choice:'type-single', multi:'type-multi', tf:'type-tf', fill:'type-fill', essay:'type-essay'}[t] || 'type-single';
+            return `<span class="type-badge ${cls}">${m[t] || t}</span>`;
         }).join(' ');
         const dateStr = s.created_at ? s.created_at.substring(0, 10) : '';
         const wrongBadge = (s.wrong_count || 0) > 0
@@ -1408,8 +1864,8 @@ async function toggleSpace(spaceId) {
             if (data && data.questions?.length > 0) {
                 let qHtml = '';
                 data.questions.forEach(q => {
-                    const typeMap = { choice: ['单选', 'type-single'], multi: ['多选', 'type-multi'], tf: ['判断', 'type-tf'] };
-                    const [tlabel, tcls] = typeMap[q.type] || ['选择', 'type-single'];
+                    const typeMap = { choice: ['单选', 'type-single'], multi: ['多选', 'type-multi'], tf: ['判断', 'type-tf'], fill: ['填空', 'type-fill'], essay: ['主观', 'type-essay'] };
+                    const [tlabel, tcls] = typeMap[q.type] || ['主观', 'type-essay'];
                     qHtml += `<div class="bank-item" style="display:flex;align-items:center;gap:8px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:4px;font-size:0.76rem;background:white">
                         <span class="type-badge ${tcls}">${tlabel}</span>
                         <span class="bank-stem" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(q.stem||'')}">${escHtml((q.stem||'').substring(0, 55))}</span>
