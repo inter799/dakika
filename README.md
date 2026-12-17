@@ -12,10 +12,12 @@ dakika 是一个开箱即用的"题库生成器"：把 `PDF / Word / Excel / PPT
 | --- | --- |
 | `dakika.exe` | Windows 64 位单文件可执行程序，双击运行，自动打开浏览器 |
 | `dakika-readme.txt` | 运行方式、数据位置、常见问题 |
+| `dakika-fast-download.bat` | GitHub 直连太慢时用：双击运行，16 线程分块下载 `dakika.exe` 并自动校验 SHA-256 |
 
 - 无需安装 Python，所有依赖已内置；无需联网、无需登录。
 - 数据保存在 exe 同级的 `data/` 目录；题库与错题本保存在浏览器 localStorage 中。
 - 图片 OCR 仍需本机安装 [Tesseract](https://github.com/UB-Mannheim/tesseract/wiki)，其余格式开箱即用。
+- **下载太慢？** 浏览器单线程可能只有 10~20 KB/s。下载 [dakika-fast-download.bat](https://github.com/inter799/dakika/releases/latest/download/dakika-fast-download.bat) 双击运行即可多线程下载 `dakika.exe`（16 个并发连接，约 5 分钟下完 42 MB），下完自动合并并校验 SHA-256。
 
 ---
 
