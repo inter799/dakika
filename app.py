@@ -223,6 +223,70 @@ def _extract_text_from_binary(filepath, min_length=8):
         return ""
 
 
+def _clean_word_com_text(text):
+    """清理 Word / WPS COM 返回的文本：段落标记、单元格标记与字段控制符"""
+    if not text:
+        return ""
+    text = text.replace('\x07\x07', '\n').replace('\x07', '\t')
+    text = text.replace('\r', '\n').replace('\x0b', '\n').replace('\x0c', '\n')
+    text = re.sub(r'[\x00-\x06\x08\x0e-\x1f]', '', text)
+    text = re.sub(r'[ \t]+\n', '\n', text)
+    text = re.sub(r'\n{3,}', '\n\n', text)
+    return text.strip()
+
+
+def _extract_text_via_word_com(filepath):
+    """用本机 Word / WPS COM 打开文档提取正文（Windows）。失败或有异常时返回空串。"""
+    if not _IS_WINDOWS:
+        return ""
+    pythoncom = None
+    word = None
+    doc = None
+    try:
+        import pythoncom as _pythoncom
+        pythoncom = _pythoncom
+        pythoncom.CoInitialize()
+        import win32com.client as win32
+        for progid in ["Word.Application", "KWPS.Application", "WPS.Application", "Kwps.Application"]:
+            try:
+                word = win32.Dispatch(progid)
+                break
+            except Exception:
+                word = None
+        if word is None:
+            return ""
+        try:
+            word.Visible = False
+        except Exception:
+            pass
+        try:
+            word.DisplayAlerts = 0
+        except Exception:
+            pass
+        abs_path = os.path.abspath(filepath)
+        doc = word.Documents.Open(abs_path, ReadOnly=True, ConfirmConversions=False, AddToRecentFiles=False)
+        text = doc.Content.Text or ""
+        return _clean_word_com_text(text)
+    except Exception:
+        return ""
+    finally:
+        try:
+            if doc is not None:
+                doc.Close(SaveChanges=False)
+        except Exception:
+            pass
+        try:
+            if word is not None:
+                word.Quit()
+        except Exception:
+            pass
+        try:
+            if pythoncom is not None:
+                pythoncom.CoUninitialize()
+        except Exception:
+            pass
+
+
 def extract_text_from_docx(filepath):
     """提取 .docx 文本（兼容标准 docx、非标准 zip docx、损坏文件、扩展名错误）"""
     errors = []
@@ -250,43 +314,16 @@ def extract_text_from_docx(filepath):
             return text
         errors.append("zip XML 解析未提取到文本")
 
-    # 策略3：作为旧版二进制 .doc 处理（可能是 .doc 被重命名为 .docx）
+    # 策略3：Windows COM（Word / WPS，能正确处理非常规或损坏的文档）
+    text = _extract_text_via_word_com(filepath)
+    if text:
+        return text
+    errors.append("Word/WPS COM 未提取到文本")
+
+    # 策略4：二进制可读文本提取（仅最后手段，可能混入二进制噪声）
     text = _extract_text_from_binary(filepath, min_length=10)
     if text and len(text) >= 100:
         return text
-
-    # 策略4：Windows COM（Word / WPS）
-    if _IS_WINDOWS:
-        try:
-            import pythoncom
-            pythoncom.CoInitialize()
-            import win32com.client as win32
-            word = None
-            for progid in ["Word.Application", "KWPS.Application", "WPS.Application", "Kwps.Application"]:
-                try:
-                    word = win32.Dispatch(progid)
-                    break
-                except Exception:
-                    continue
-            if word:
-                word.Visible = False
-                word.DisplayAlerts = 0
-                abs_path = os.path.abspath(filepath)
-                doc = word.Documents.Open(abs_path, ReadOnly=True)
-                text = doc.Content.Text
-                doc.Close(SaveChanges=False)
-                word.Quit()
-                if text and text.strip():
-                    return text.strip()
-            errors.append("未找到 Word/WPS COM 组件")
-        except Exception as e:
-            errors.append(f"COM: {e}")
-        finally:
-            try:
-                import pythoncom
-                pythoncom.CoUninitialize()
-            except Exception:
-                pass
 
     # 策略5：Linux antiword
     try:
@@ -313,43 +350,16 @@ def extract_text_from_doc(filepath):
     if _is_zip_docx(filepath):
         return extract_text_from_docx(filepath)
 
-    # 策略2：二进制可读文本提取
+    # 策略2：Windows COM（Word / WPS）——旧版二进制 .doc 的编码与分段只有它能正确解析
+    text = _extract_text_via_word_com(filepath)
+    if text:
+        return text
+    errors.append("未找到可用的 Word/WPS COM 组件或 COM 提取为空")
+
+    # 策略3：二进制可读文本提取（仅在没有 Word/WPS 时兜底，可能混入乱码）
     text = _extract_text_from_binary(filepath, min_length=10)
     if text and len(text) >= 100:
         return text
-
-    # 策略3：Windows COM（Word / WPS）
-    if _IS_WINDOWS:
-        try:
-            import pythoncom
-            pythoncom.CoInitialize()
-            import win32com.client as win32
-            word = None
-            for progid in ["Word.Application", "KWPS.Application", "WPS.Application", "Kwps.Application"]:
-                try:
-                    word = win32.Dispatch(progid)
-                    break
-                except Exception:
-                    continue
-            if word:
-                word.Visible = False
-                word.DisplayAlerts = 0
-                abs_path = os.path.abspath(filepath)
-                doc = word.Documents.Open(abs_path, ReadOnly=True)
-                text = doc.Content.Text
-                doc.Close(SaveChanges=False)
-                word.Quit()
-                if text and text.strip():
-                    return text.strip()
-            errors.append("未找到 Word/WPS COM 组件")
-        except Exception as e:
-            errors.append(f"COM: {e}")
-        finally:
-            try:
-                import pythoncom
-                pythoncom.CoUninitialize()
-            except Exception:
-                pass
 
     # 策略4：Linux antiword
     try:

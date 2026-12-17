@@ -498,13 +498,22 @@ const localBank = {
             total: (s.questions || []).length
         };
     },
-    // 保存一批题目（按 sourceFileName 稳定空间）
-    saveBatch(questions, spaceName, sourceText) {
+    // 保存一批题目（按 sourceFileName 稳定空间）；replace=true 时用新题目覆盖该空间旧题目
+    saveBatch(questions, spaceName, sourceText, replace) {
         const store = _readBankStore();
         const sid = _stableSpaceId(spaceName);
         const existing = store.spaces[sid];
         let startId;
-        if (existing) {
+        if (existing && replace) {
+            startId = 1;
+            questions.forEach(q => { q.bank_id = startId; startId += 1; });
+            existing.questions = questions.slice();
+            existing.next_id = startId;
+            existing.created_at = new Date().toISOString();
+            existing.wrong_book = {};
+            if (sourceText) existing.source_text = sourceText;
+            store.spaces[sid] = existing;
+        } else if (existing) {
             startId = existing.next_id || (existing.questions || []).length + 1;
             questions.forEach(q => {
                 q.bank_id = startId;
@@ -653,7 +662,7 @@ async function uploadFile(file) {
         lastUploadedFileName = data.filename || file.name;
 
         if (data.parsed_questions && data.parsed_questions.questions?.length > 0) {
-            await saveQuestionsToBank(data.parsed_questions.questions, true);  // 先自动入库
+            await saveQuestionsToBank(data.parsed_questions.questions, true, true);  // 先自动入库（覆盖同名文档旧题）
             showQuestionPreview(data.parsed_questions.questions, 'document');
             const subjCount = data.parsed_questions.questions.filter(q => q.type === 'essay' || q.type === 'fill').length;
             let msg = `识别到 ${data.parsed_questions.count} 道题，已自动存入题库空间`;
@@ -668,7 +677,7 @@ async function uploadFile(file) {
                 try { aiQs = await callAiExtract(data.full_text, data.filename); } catch(e) { aiQs = null; }
             }
             if (aiQs && aiQs.length > 0) {
-                await saveQuestionsToBank(aiQs, true);  // 先自动入库
+                await saveQuestionsToBank(aiQs, true, true);  // 先自动入库（覆盖同名文档旧题）
                 showQuestionPreview(aiQs, 'document');
                 document.getElementById('fileMeta').textContent = `文本: ${data.full_length} 字符 | AI 识别题目: ${aiQs.length} 道`;
                 showToast(`AI 识别到 ${aiQs.length} 道题，已自动存入题库空间，请预览确认后开始答题`, 's');
@@ -681,7 +690,7 @@ async function uploadFile(file) {
                 });
                 const gData = await res2.json();
                 if (gData.questions?.length > 0) {
-                    await saveQuestionsToBank(gData.questions, true);  // 先自动入库
+                    await saveQuestionsToBank(gData.questions, true, true);  // 先自动入库（覆盖同名文档旧题）
                     showQuestionPreview(gData.questions, 'document');
                     showToast(`已生成 ${gData.questions.length} 道题，已自动存入题库空间，请预览确认后开始答题`, 's');
                 } else {
@@ -1893,7 +1902,7 @@ async function saveAllToBank(silent) {
     return await saveQuestionsToBank(allQuestions, silent);
 }
 
-async function saveQuestionsToBank(questions, silent) {
+async function saveQuestionsToBank(questions, silent, replace) {
     if (!questions?.length) { if (!silent) showToast('暂无题目可保存', 'e'); return; }
     if (!sourceFileName) { if (!silent) showToast('未知文档名，无法保存', 'e'); return; }
 
@@ -1908,7 +1917,7 @@ async function saveQuestionsToBank(questions, silent) {
 
     if (!silent) showLoading('保存题目到题库空间...');
     try {
-        const data = localBank.saveBatch(questionData, sourceFileName, '');
+        const data = localBank.saveBatch(questionData, sourceFileName, '', replace);
         if (data.success) {
             if (!silent) showToast(`已保存 ${data.added} 道题到"${data.space_name}"空间`, 's');
             loadBank();
