@@ -4,6 +4,19 @@
 
 dakika 是一个开箱即用的"题库生成器"：把 `PDF / Word / Excel / PPT / 图片 / 文本文档`丢进去，自动抽取内容、生成题目、做题、保存题库。整个过程 **零账号、零网络依赖**。
 
+## ⬇️ 直接下载 Windows 版（免安装 Python）
+
+不想配置 Python 环境？直接到 [Releases](https://github.com/inter799/dakika/releases/latest) 下载：
+
+| 文件 | 说明 |
+| --- | --- |
+| `dakika.exe` | Windows 64 位单文件可执行程序，双击运行，自动打开浏览器 |
+| `使用说明.txt` | 运行方式、数据位置、常见问题 |
+
+- 无需安装 Python，所有依赖已内置；无需联网、无需登录。
+- 数据保存在 exe 同级的 `data/` 目录；题库与错题本保存在浏览器 localStorage 中。
+- 图片 OCR 仍需本机安装 [Tesseract](https://github.com/UB-Mannheim/tesseract/wiki)，其余格式开箱即用。
+
 ---
 
 ## ✨ 功能特性
@@ -75,6 +88,7 @@ dakika/
 ├── vercel.json               # Vercel 部署配置
 ├── DEPLOY_RAILWAY.md         # Railway 部署指南
 ├── start.bat                 # Windows 一键启动脚本
+├── run_exe.py                # Windows EXE 打包入口（启动服务 + 自动开浏览器）
 ├── templates/
 │   └── index.html            # 主页面（单页 SPA）
 └── data/                     # 运行时自动生成（题库、上传文件）
