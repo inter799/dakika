@@ -11,7 +11,7 @@ dakika 是一个开箱即用的"题库生成器"：把 `PDF / Word / Excel / PPT
 | 文件 | 说明 |
 | --- | --- |
 | `dakika.exe` | Windows 64 位单文件可执行程序，双击运行，自动打开浏览器 |
-| `使用说明.txt` | 运行方式、数据位置、常见问题 |
+| `dakika-readme.txt` | 运行方式、数据位置、常见问题 |
 
 - 无需安装 Python，所有依赖已内置；无需联网、无需登录。
 - 数据保存在 exe 同级的 `data/` 目录；题库与错题本保存在浏览器 localStorage 中。
